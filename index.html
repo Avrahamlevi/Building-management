@@ -137,7 +137,7 @@ async function uploadToCloudinary(file, onProgress){
 // ── קבועים ──
 const APT_FLOORS=[-2,-1,1,2,3,4];
 const STOR_FLOORS=[-1,-2];
-const TABS=["דירות","מחסנים","ניתוח","השוואה","אבטחה"];
+const TABS=["דירות","מחסנים","ניתוח","השוואה","ארכיון","אבטחה"];
 const KEY="bldg_v7";
 const PWD_KEY="bldg_pwd";
 const DB_BASE = "https://building-management-a4899-default-rtdb.firebaseio.com";
@@ -710,6 +710,102 @@ function buildRestoreModal(backups){
   return wrap;
 }
 
+// ── טופס עריכת דירה/מחסן (נשמר לפי שדות בלבד, לא מחליף את היחידה) ──
+function assetForm(init,title,onSave){
+  const isStor=S.assetType==="stor";
+  const lbl=curLabel();
+  const floors=curFloors();
+  const i=init||{};
+  const d={number:String(i.number??""),floor:String(i.floor??""),area:i.area??"",
+           aptType:i.aptType||"",balcony:i.balcony??"",sukkah:i.sukkah??"",
+           window:!!i.window,rent:i.rent??"",note:i.note||"",
+           docs:JSON.parse(JSON.stringify(i.docs||[]))};
+  const wrap=D("");
+  wrap.appendChild(mk("h3",{style:"font-size:15px;font-weight:700;margin-bottom:14px",txt:title}));
+
+  const g=D("grid g3");
+  const numInp=mk("input",{type:"text"});numInp.value=d.number;numInp.oninput=ev=>{d.number=ev.target.value;};
+  g.appendChild(Col("מס' "+lbl,numInp));
+  g.appendChild(Col("קומה",Sel([["","בחר"],...floors.map(f=>[String(f),fmtFloor(f)])],d.floor,v=>{d.floor=v;})));
+  const areaInp=mk("input",{type:"number"});areaInp.value=d.area;areaInp.oninput=ev=>{d.area=ev.target.value;};
+  g.appendChild(Col('שטח מ"ר',areaInp));
+  if(!isStor){
+    g.appendChild(Col("סוג דירה",Sel([["","—"],["A","A"],["B","B"],["C","C"],["D","D"],["E","E"],["F","F"]],d.aptType,v=>{d.aptType=v;})));
+    const balcInp=mk("input",{type:"number"});balcInp.value=d.balcony;balcInp.oninput=ev=>{d.balcony=ev.target.value;};
+    g.appendChild(Col('מרפסת מ"ר',balcInp));
+    const sukInp=mk("input",{type:"number"});sukInp.value=d.sukkah;sukInp.oninput=ev=>{d.sukkah=ev.target.value;};
+    g.appendChild(Col('מרפסת סוכה מ"ר',sukInp));
+  } else {
+    g.appendChild(Col("חלון",Sel([["false","אין חלון"],["true","יש חלון"]],String(d.window),v=>{d.window=v==="true";})));
+  }
+  const rentInp=mk("input",{type:"number"});rentInp.value=d.rent;rentInp.oninput=ev=>{d.rent=ev.target.value;};
+  g.appendChild(Col("שכר דירה ₪",rentInp));
+  const noteInp=mk("input",{type:"text"});noteInp.value=d.note;noteInp.oninput=ev=>{d.note=ev.target.value;};
+  g.appendChild(Col("הערה",noteInp));
+  wrap.appendChild(g);
+
+  // מסמכים
+  wrap.appendChild(mk("hr",{cls:"sep"}));
+  wrap.appendChild(mk("p",{style:"font-size:13px;font-weight:600;margin-bottom:6px",txt:"📎 הסכם שכירות / תמונות"}));
+  const docBox=D("",{style:"margin-bottom:6px"});
+  function refreshDocs(){
+    docBox.innerHTML="";
+    d.docs.forEach((doc,idx)=>{
+      const row=D("doc");
+      const isImg=doc.type&&doc.type.startsWith("image/");
+      if(isImg) row.appendChild(mk("img",{src:doc.url,style:"max-height:40px;border-radius:4px;margin-left:8px;vertical-align:middle"}));
+      row.appendChild(mk("a",{cls:"dl",href:doc.url,target:"_blank",txt:(isImg?"🖼 ":"📄 ")+doc.name}));
+      row.appendChild(Btn("red sm","✕",()=>{d.docs.splice(idx,1);refreshDocs();}));
+      docBox.appendChild(row);
+    });
+  }
+  refreshDocs();
+  wrap.appendChild(docBox);
+  const prog=mk("p",{cls:"muted",style:"margin-bottom:6px",txt:""});
+  wrap.appendChild(prog);
+  async function handleUpload(file){
+    if(!file)return;
+    if(file.size>10*1024*1024)return alert("מקסימום 10MB");
+    prog.textContent="⏳ מעלה... 0%";
+    try{
+      const r=await uploadToCloudinary(file,p=>{prog.textContent="⏳ מעלה... "+p+"%";});
+      d.docs.push({id:uid(),name:r.name,url:r.url,type:r.type});
+      prog.textContent="✅ הועלה!";setTimeout(()=>{prog.textContent="";},2000);
+      refreshDocs();
+    }catch(e){prog.textContent="❌ "+e.message;}
+  }
+  const fi=mk("input",{type:"file",accept:"image/*,.pdf,.doc,.docx"});fi.style.display="none";
+  fi.onchange=ev=>{handleUpload(ev.target.files[0]);fi.value="";};
+  const ci=mk("input",{type:"file",accept:"image/*",capture:"environment"});ci.style.display="none";
+  ci.onchange=ev=>{handleUpload(ev.target.files[0]);ci.value="";};
+  wrap.appendChild(fi);wrap.appendChild(ci);
+  const ur=D("row");
+  ur.appendChild(Btn("gray","📁 בחר קובץ",()=>fi.click()));
+  ur.appendChild(Btn("gray","📷 צלם תמונה",()=>ci.click()));
+  wrap.appendChild(ur);
+
+  wrap.appendChild(mk("hr",{cls:"sep"}));
+  const brow=D("row");
+  brow.appendChild(Btn("blue","💾 שמור שינויים",()=>{
+    if(!String(d.number).trim()||d.floor===""||!d.area)return alert("חובה: מספר, קומה, שטח");
+    onSave({
+      number:String(d.number).trim(),
+      floor:Number(d.floor),
+      area:Number(d.area),
+      aptType:d.aptType||"",
+      balcony:Number(d.balcony||0),
+      sukkah:Number(d.sukkah||0),
+      window:!!d.window,
+      rent:Number(d.rent||0),
+      note:d.note||"",
+      docs:d.docs
+    });
+  }));
+  brow.appendChild(Btn("gray","ביטול",closeModal));
+  wrap.appendChild(brow);
+  return wrap;
+}
+
 // ── Asset Manager ──
 function renderAssets(){
   const isStor=S.assetType==="stor";
@@ -823,7 +919,7 @@ function renderAssets(){
     const top=mk("div",{style:"display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:5px"});
     top.appendChild(mk("span",{style:"font-weight:700;font-size:15px;color:#1e3a5f",txt:lbl+" "+asset.number}));
     top.appendChild(Bdg("bgr",fmtFloor(asset.floor)));
-    top.appendChild(Bdg("bgr",asset.area+' מ"ר'));
+    if(Number(asset.area)>0)top.appendChild(Bdg("bgr",asset.area+' מ"ר'));
     if(!isStor && asset.aptType)top.appendChild(Bdg("bb","סוג "+asset.aptType));
     if(!isStor && Number(asset.balcony)>0)top.appendChild(Bdg("bgr","מרפסת "+asset.balcony+' מ"ר'));
     if(!isStor && Number(asset.sukkah)>0)top.appendChild(Bdg("bgr","סוכה "+asset.sukkah+' מ"ר'));
@@ -843,11 +939,17 @@ function renderAssets(){
     info.appendChild(sub);
     const head=mk("div",{style:"display:flex;align-items:center;gap:10px"});
     head.appendChild(nb);head.appendChild(info);
-    head.appendChild(Btn("red sm","🗑 מחק",e=>{
+    head.appendChild(Btn("gray sm","✏️ ערוך",e=>{
       e.stopPropagation();
-      openConfirm(`⚠️ למחוק ${lbl} ${asset.number} לצמיתות?\nכל הדיירים וההיסטוריה יימחקו.`,()=>{
-        const key=isStor?"storages":"apts";
-        set({[key]:S[key].filter(a=>a.id!==asset.id),sel:null});
+      openModal(assetForm(asset,"✏️ עריכת "+lbl+" "+asset.number,data=>{
+        updAsset(asset.id,a=>({...a,...data}));
+        closeModal();
+      }));
+    }));
+    head.appendChild(Btn("red sm","🧹 נקה נתונים",e=>{
+      e.stopPropagation();
+      openConfirm(`⚠️ לנקות את כל הנתונים של ${lbl} ${asset.number}?\nהשטח, הסוג, המרפסות, שכ"ר, הערות, מסמכים וכל הדיירים יימחקו.\n${lbl} ${asset.number} עצמו (מספר וקומה) יישאר ברשימה.`,()=>{
+        updAsset(asset.id,a=>({...a,area:0,aptType:"",balcony:0,sukkah:0,window:false,rent:0,note:"",docs:[],tenants:[]}));
       });
     }));
     card.appendChild(head);
@@ -858,7 +960,8 @@ function renderAssets(){
       det.onclick=e=>e.stopPropagation();
       det.appendChild(Btn("green","+ הוסף דייר חדש",()=>{
         openModal(tenantForm({},"➕ דייר חדש — "+lbl+" "+asset.number,newT=>{
-          const curr=(asset.tenants||[]).map(t=>t.status==="active"?{...t,status:"archived"}:t);
+          // הדייר הקודם מקבל תאריך יציאה אוטומטית (יום כניסת החדש) אם לא הוזן
+          const curr=(asset.tenants||[]).map(t=>t.status==="active"?{...t,status:"archived",endDate:t.endDate||newT.startDate||today()}:t);
           updAsset(asset.id,a=>({...a,tenants:[...curr,newT]}));
           closeModal();
         }));
@@ -950,6 +1053,104 @@ function renderAssets(){
 }
 
 
+// ── ארכיון דיירים (דירות / מחסנים) ──
+function renderArchive(){
+  const wrap=D("");
+  const type=S.archType||"apt";
+  const list=type==="stor"?S.storages:S.apts;
+  const Y=S.archYear||"all";
+
+  // כל הדיירים שיצאו (לא פעילים), עם היחידה שלהם
+  const rows=[];
+  list.forEach(a=>{
+    (a.tenants||[]).filter(t=>t.status!=="active").forEach(t=>rows.push({a,t}));
+  });
+  const years=[...new Set(rows.flatMap(({t})=>[t.startDate,t.endDate].filter(Boolean).map(d=>String(d).slice(0,4))))].sort().reverse();
+  const filtered=rows.filter(({t})=>{
+    if(Y==="all")return true;
+    const s=t.startDate||"0000-01-01", e=t.endDate||"9999-12-31";
+    return e>=Y+"-01-01" && s<=Y+"-12-31";   // דייר שהיה בשנה הנבחרת
+  }).sort((x,y)=>{
+    const byUnit=String(x.a.number).localeCompare(String(y.a.number),"he",{numeric:true});
+    if(byUnit!==0)return byUnit;
+    return (y.t.startDate||"").localeCompare(x.t.startDate||"");
+  });
+
+  // פילטרים
+  const fr=D("row");fr.style.marginBottom="12px";
+  fr.appendChild(Col("סוג נכס",Sel([["apt","דירות"],["stor","מחסנים"]],type,v=>set({archType:v,archYear:"all"},false))));
+  fr.appendChild(Col("שנה",Sel([["all","כל השנים"],...years.map(y=>[y,y])],Y,v=>set({archYear:v},false))));
+  wrap.appendChild(fr);
+
+  // סיכום
+  const totalPaid=filtered.reduce((s,{t})=>{
+    const months=t.startDate?monthsBetween(t.startDate,t.endDate||today()):0;
+    return s+Number(t.rent||0)*months;
+  },0);
+  const sum=D("row");sum.style.marginBottom="14px";
+  [["דיירים בארכיון",filtered.length],["יחידות עם היסטוריה",new Set(filtered.map(r=>r.a.id)).size],
+   ["סה\"כ שולם (משוער)","₪"+Math.round(totalPaid).toLocaleString()]].forEach(([l,v])=>{
+    const c=D("card");c.style.cssText="flex:1;min-width:130px;padding:10px;text-align:center";
+    c.appendChild(mk("div",{cls:"muted",txt:l}));
+    c.appendChild(mk("div",{style:"font-weight:700;font-size:18px;color:#1e3a5f",txt:String(v)}));
+    sum.appendChild(c);
+  });
+  wrap.appendChild(sum);
+
+  if(filtered.length===0){
+    wrap.appendChild(D("empty",["אין דיירים בארכיון"+(Y!=="all"?" בשנת "+Y:"")+"."]));
+    return wrap;
+  }
+
+  // טבלה - לחיצה על שורה פותחת את היחידה בלשונית שלה
+  const scroll=D("",{style:"overflow-x:auto;border-radius:8px;border:1px solid #e5e7eb;background:#fff"});
+  const table=document.createElement("table");
+  table.style.cssText="width:100%;border-collapse:collapse;font-size:13px;min-width:720px";
+  const headers=["יחידה","שם הדייר","טלפון","כניסה","יציאה","חודשים","שכ\"ד ₪","פיקדון","שולם (משוער) ₪","הערות"];
+  const thead=document.createElement("thead");
+  const htr=document.createElement("tr");
+  headers.forEach(h=>{
+    const th=document.createElement("th");th.textContent=h;
+    th.style.cssText="text-align:right;padding:8px;background:#f1f5f9;color:#1e3a5f;font-weight:700;white-space:nowrap;border-bottom:1px solid #e5e7eb";
+    htr.appendChild(th);
+  });
+  thead.appendChild(htr);table.appendChild(thead);
+  const tbody=document.createElement("tbody");
+  filtered.forEach(({a,t})=>{
+    const months=t.startDate?monthsBetween(t.startDate,t.endDate||today()):0;
+    const paid=Math.round(Number(t.rent||0)*months);
+    const cells=[
+      archUnitLabel(type,a),
+      t.name||"ללא שם",
+      t.phone||"—",
+      fmtDate(t.startDate),
+      t.endDate?fmtDate(t.endDate):"—",
+      String(months),
+      Number(t.rent||0)?Number(t.rent).toLocaleString():"—",
+      (Number(t.deposit||0)?Number(t.deposit).toLocaleString():"—")+(t.refund?" (הוחזר)":""),
+      paid?paid.toLocaleString():"—",
+      [t.note,t.notes].filter(Boolean).join(" · ")||"—"
+    ];
+    const tr=document.createElement("tr");
+    tr.style.cssText="cursor:pointer;border-bottom:1px solid #f0f0f0";
+    tr.onmouseenter=()=>tr.style.background="#f8fafc";
+    tr.onmouseleave=()=>tr.style.background="";
+    tr.onclick=()=>set({tab:type==="stor"?"מחסנים":"דירות",assetType:type==="stor"?"stor":"apt",sel:a.id,fFloor:"all",showAdd:null},false);
+    cells.forEach((v,i)=>{
+      const td=document.createElement("td");td.textContent=v;
+      td.style.cssText="padding:8px;white-space:nowrap;vertical-align:top"+(i===0?";font-weight:700;color:#1e3a5f":"");
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  scroll.appendChild(table);
+  wrap.appendChild(scroll);
+  wrap.appendChild(mk("p",{cls:"muted",style:"margin-top:8px;font-size:12px",txt:"* 'שולם (משוער)' = שכ\"ד × מספר החודשים בדירה. לחץ על שורה כדי לפתוח את היחידה."}));
+  return wrap;
+}
+function archUnitLabel(type,a){ return (type==="stor"?"מחסן ":"דירה ")+a.number+" · "+fmtFloor(a.floor); }
+
 // ── ניתוח ──
 function renderReport(){
   const wrap=D(""),tod=today();
@@ -1026,7 +1227,8 @@ function renderReport(){
 function renderCompare(){
   const wrap=D("");
   const cmpType=S.cmpType||"apt";
-  const list=cmpType==="stor"?S.storages:S.apts;
+  // יחידות שנוקו (שטח 0) לא נכללות בהשוואה כדי למנוע חלוקה באפס
+  const list=(cmpType==="stor"?S.storages:S.apts).filter(a=>Number(a.area)>0);
   const lbl=cmpType==="stor"?"מחסן":"דירה";
   const areas=[...new Set(list.map(a=>a.area))].sort((a,b)=>a-b);
   const fr=D("row");fr.style.marginBottom="16px";
@@ -1091,6 +1293,7 @@ function render(){
   else if(S.tab==="מחסנים"){S.assetType="stor";c=renderAssets();}
   else if(S.tab==="ניתוח")c=renderReport();
   else if(S.tab==="השוואה")c=renderCompare();
+  else if(S.tab==="ארכיון")c=renderArchive();
   else if(S.tab==="אבטחה"){
     const wrap=D("");
     wrap.appendChild(mk("p",{style:"font-weight:700;font-size:16px;margin-bottom:16px",txt:"🔒 הגדרות אבטחה"}));
