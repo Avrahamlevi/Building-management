@@ -211,7 +211,10 @@ async function checkPassword(value){
   if(/^[0-9a-f]{64}$/.test(stored)) return await hashPassword(value)===stored;
   return value===stored;
 }
-function isLoggedIn(){ return sessionStorage.getItem("auth")==="ok"; }
+// מצב כניסה נשמר רק בזיכרון של הדף - לא ב-sessionStorage.
+// כך כל פתיחה מחדש, חזרה אחורה או טעינה מחדש דורשת סיסמה שוב.
+let AUTHED=false;
+function isLoggedIn(){ return AUTHED; }
 let loginFailures = 0;
 let lockUntil = 0;
 const MAX_LOGIN_FAILURES = 5;
@@ -327,10 +330,9 @@ window.tryLogin=async function(){
   const val = input.value;
   if(await checkPassword(val)){
     resetAuthFailures();
-    sessionStorage.setItem("auth","ok");
+    AUTHED=true;
     // אבטחה רמה 2: גזור נתיב נתונים סודי מהסיסמה
     DATA_KEY = await deriveDataKey(val);
-    sessionStorage.setItem("dk", DATA_KEY);
     document.getElementById("login-screen").remove();
     // טען נתונים מהנתיב הסודי
     const app=document.getElementById("app");
@@ -1329,7 +1331,6 @@ function render(){
           await dbFetch(`${DB_BASE}/${oldKey}_backups.json`, {method:'DELETE'}).catch(()=>{});
         }
         DATA_KEY = newDataKey;
-        sessionStorage.setItem("dk", newDataKey);
       }catch(e){
         msg.style.color="#dc2626";msg.textContent="⚠️ שגיאה בהעברת נתונים. בדוק חיבור לאינטרנט.";
         return;
@@ -1429,7 +1430,7 @@ function render(){
     card2.appendChild(mk("p",{style:"font-weight:600;font-size:14px;margin-bottom:8px",txt:"יציאה מהמערכת"}));
     card2.appendChild(mk("p",{cls:"muted",style:"margin-bottom:12px",txt:"לחץ לצאת ולנעול את המערכת"}));
     card2.appendChild(Btn("red","🔒 יציאה",()=>{
-      sessionStorage.removeItem("auth");
+      AUTHED=false;
       location.reload();
     }));
     wrap.appendChild(card2);
@@ -1439,18 +1440,13 @@ function render(){
   const m=renderModal();if(m)app.appendChild(m);
 }
 async function initApp(){
-  // אם כבר מחוברים (session קיים) - שחזר את הנתיב הסודי
-  const savedDK = sessionStorage.getItem("dk");
-  if(isLoggedIn() && savedDK){
-    DATA_KEY = savedDK;
-    const app=document.getElementById("app");
-    if(app) app.innerHTML='<div style="text-align:center;padding:60px;color:#888">⏳ טוען נתונים מהענן...</div>';
-    await loadRemoteState();
-    render();
-  } else {
-    // לא מחוברים - הצג מסך כניסה (הנתונים ייטענו אחרי התחברות)
-    showLoginScreen();
-  }
+  // תמיד מסך כניסה בפתיחה - אין שחזור של חיבור קודם
+  AUTHED=false;
+  showLoginScreen();
+  // חזרה לדף מהיסטוריה (bfcache) תטען מחדש ותבקש סיסמה
+  window.addEventListener("pageshow",e=>{ if(e.persisted) location.reload(); });
+  // נעילה כשהדף נסגר/עובר הלאה - גם אם ייפתח מחדש מההיסטוריה
+  window.addEventListener("pagehide",()=>{ AUTHED=false; });
   // רענון מהענן בכל חזרה למסך (מכשירים אחרים אולי עדכנו)
   document.addEventListener("visibilitychange",async ()=>{
     if(!document.hidden && isLoggedIn() && DATA_KEY!==KEY){
