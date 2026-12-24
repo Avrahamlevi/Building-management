@@ -134,6 +134,59 @@ async function uploadToCloudinary(file, onProgress){
   });
 }
 
+// ── הצפנת צ'קים וקבלות (AES-256-GCM בדפדפן) ──
+// מפתח קבצים אקראי של 256 סיביות נשמר במכשיר. הסיסמה לא משתנה ולא משמשת להצפנת הקבצים.
+// הקבצים מוצפנים לפני ההעלאה לענן, כך שהקישור בלבד לא מספיק כדי לפתוח אותם.
+const FK_LS="bldg_filekey";
+const hexToBytes=h=>new Uint8Array(h.match(/../g).map(x=>parseInt(x,16)));
+const bytesToHex=b=>Array.from(b).map(x=>x.toString(16).padStart(2,"0")).join("");
+const bytesToB64=buf=>{const u=new Uint8Array(buf);let s="";for(let i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);return btoa(s);};
+const b64ToBytes=s=>{const bin=atob(s);const u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return u;};
+function getFileKeyHex(){ try{return localStorage.getItem(FK_LS);}catch(e){return null;} }
+function makeFileKeyHex(){ return bytesToHex(crypto.getRandomValues(new Uint8Array(32))); }
+async function aesKeyFromHex(hex){ return crypto.subtle.importKey("raw",hexToBytes(hex),{name:"AES-GCM"},false,["encrypt","decrypt"]); }
+async function aesEncrypt(hex,data){
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=await crypto.subtle.encrypt({name:"AES-GCM",iv},await aesKeyFromHex(hex),data);
+  return {ct,iv};
+}
+async function aesDecrypt(hex,ct,iv){ return crypto.subtle.decrypt({name:"AES-GCM",iv},await aesKeyFromHex(hex),ct); }
+
+// מעלה קובץ מוצפן לענן (raw) ומחזיר את הרשומה לשמירה בתוך היחידה
+async function uploadEncryptedCheck(file,onProgress){
+  const hex=getFileKeyHex();
+  if(!hex) throw new Error("אין מפתח הצפנה במכשיר");
+  const enc=await aesEncrypt(hex,await file.arrayBuffer());
+  const meta=await aesEncrypt(hex,new TextEncoder().encode(JSON.stringify({name:file.name,type:file.type})));
+  const fd=new FormData();
+  fd.append("file",new Blob([enc.ct],{type:"application/octet-stream"}),"enc.bin");
+  fd.append("upload_preset",CLOUDINARY_PRESET);
+  const url=await new Promise((resolve,reject)=>{
+    const xhr=new XMLHttpRequest();
+    xhr.open("POST",`https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD}/raw/upload`);
+    xhr.upload.onprogress=e=>{if(onProgress&&e.lengthComputable)onProgress(Math.round(e.loaded/e.total*100));};
+    xhr.onload=()=>{
+      let r;try{r=JSON.parse(xhr.responseText);}catch(e){return reject(new Error("תגובה לא תקינה מהשרת"));}
+      r.secure_url?resolve(r.secure_url):reject(new Error((r.error&&r.error.message)||"העלאה נכשלה"));
+    };
+    xhr.onerror=()=>reject(new Error("שגיאת רשת"));
+    xhr.send(fd);
+  });
+  return {url,iv:bytesToB64(enc.iv),m:bytesToB64(meta.ct),mi:bytesToB64(meta.iv)};
+}
+
+// מוריד, מפענח ופותח את הקובץ בלשונית חדשה
+async function openEncryptedCheck(rec){
+  const hex=getFileKeyHex();
+  if(!hex) throw new Error("אין מפתח הצפנה במכשיר הזה. הדבק אותו בלשונית אבטחה.");
+  const res=await fetch(rec.url,{cache:"no-store"});
+  if(!res.ok) throw new Error("הקובץ לא נמצא בענן");
+  const pt=await aesDecrypt(hex,await res.arrayBuffer(),b64ToBytes(rec.iv));
+  const meta=JSON.parse(new TextDecoder().decode(await aesDecrypt(hex,b64ToBytes(rec.m),b64ToBytes(rec.mi))));
+  const u=URL.createObjectURL(new Blob([pt],{type:meta.type||"application/octet-stream"}));
+  window.open(u,"_blank");
+}
+
 // ── קבועים ──
 const APT_FLOORS=[-2,-1,1,2,3,4];
 const STOR_FLOORS=[-1,-2];
@@ -808,6 +861,104 @@ function assetForm(init,title,onSave){
   return wrap;
 }
 
+// ── צ'קים (12 לחודשים) וקבלה שנתית לכל דירה/מחסן ──
+const MONTHS_HE=["ינואר","פברואר","מרץ","אפריל","מאי","יוני","יולי","אוגוסט","ספטמבר","אוקטובר","נובמבר","דצמבר"];
+function renderChecksSection(asset,lbl){
+  const CHK_YEARS=["2027","2028","2029","2030"];
+  const year=CHK_YEARS.includes(String(S.chkYear))?String(S.chkYear):"2027";
+  const wrap=D("",{style:"margin-top:14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px"});
+  const head=D("row");head.style.marginBottom="8px";
+  head.appendChild(mk("span",{style:"font-weight:700;font-size:13px;margin-left:auto",txt:"💳 צ'קים וקבלה"}));
+  const yrs=CHK_YEARS.map(y=>[y,y]);
+  head.appendChild(Col("שנה",Sel(yrs,year,v=>set({chkYear:v},false))));
+  wrap.appendChild(head);
+  if(!getFileKeyHex()){
+    wrap.appendChild(mk("p",{cls:"muted",style:"margin-bottom:8px",txt:"כדי להעלות צ'קים צריך קודם ליצור מפתח הצפנה בלשונית 'אבטחה'."}));
+  }
+  const data=((asset.checks||{})[year])||{};
+  const slots=[...MONTHS_HE.map((m,i)=>({k:String(i+1),short:m,label:m+" "+lbl+" "+asset.number})),
+               {k:"receipt",short:"קבלה",label:"קבלה "+year+" "+lbl+" "+asset.number}];
+  slots.forEach(sl=>{
+    const rec=data[sl.k];
+    const row=D("");
+    row.style.cssText="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid #eef2f7";
+    row.appendChild(mk("span",{style:"min-width:70px;font-size:13px;font-weight:600",txt:sl.short}));
+    row.appendChild(mk("span",{style:"font-size:12px;color:"+(rec?"#16a34a":"#dc2626"),txt:rec?"✅ נשמר":"חסר"}));
+    if(rec){
+      row.appendChild(Btn("blue sm","פתח",()=>{
+        askPasswordThen("הכנס סיסמה כדי לפתוח את הקובץ",async()=>{
+          try{await openEncryptedCheck(rec);}catch(e){alert(e.message);}
+        });
+      }));
+      row.appendChild(Btn("red sm","הסר רשומה",()=>{
+        openConfirm("להסיר את '"+sl.label+"' מהמערכת?\nהקובץ המוצפן בענן לא נמחק, רק הקישור אליו.",()=>{
+          updAsset(asset.id,a=>{
+            const c={...(a.checks||{})};const y={...(c[year]||{})};delete y[sl.k];c[year]=y;
+            return {...a,checks:c};
+          });
+        });
+      }));
+    }
+    const fi=mk("input",{type:"file",accept:"image/*,.pdf"});fi.style.display="none";
+    fi.onchange=async ev=>{
+      const f=ev.target.files[0];fi.value="";
+      if(!f)return;
+      if(!getFileKeyHex())return alert("צור מפתח הצפנה קודם בלשונית 'אבטחה'");
+      if(f.size>10*1024*1024)return alert("מקסימום 10MB");
+      const st=mk("span",{cls:"muted",txt:"⏳ 0%"});row.appendChild(st);
+      try{
+        const r=await uploadEncryptedCheck(f,p=>{st.textContent="⏳ "+p+"%";});
+        updAsset(asset.id,a=>{
+          const c={...(a.checks||{})};c[year]={...(c[year]||{}),[sl.k]:r};
+          return {...a,checks:c};
+        });
+      }catch(e){st.textContent="❌ "+e.message;}
+    };
+    row.appendChild(fi);
+    row.appendChild(Btn(rec?"gray sm":"green sm",rec?"החלף":"העלה",()=>{
+      if(!getFileKeyHex())return alert("צור מפתח הצפנה קודם בלשונית 'אבטחה'");
+      fi.click();
+    }));
+    wrap.appendChild(row);
+  });
+  return wrap;
+}
+
+// ── בקשת סיסמה לפני פתיחת קובץ (אותה סיסמה קיימת, לא משתנה) ──
+function askPasswordThen(title,onOk){
+  const w=D("");
+  w.appendChild(mk("h3",{style:"font-size:15px;font-weight:700;margin-bottom:10px",txt:title}));
+  const inp=mk("input",{type:"password",placeholder:"סיסמה"});inp.style.textAlign="center";
+  const err=mk("p",{cls:"muted",style:"color:#dc2626;min-height:18px;margin:6px 0",txt:""});
+  w.appendChild(inp);w.appendChild(err);
+  const go=async()=>{
+    if(await checkPassword(inp.value)){ closeModal(); await onOk(); }
+    else { err.textContent="סיסמה שגויה"; inp.value=""; inp.focus(); }
+  };
+  inp.addEventListener("keydown",e=>{if(e.key==="Enter")go();});
+  const row=D("row");
+  row.appendChild(Btn("blue","אישור",go));
+  row.appendChild(Btn("gray","ביטול",closeModal));
+  w.appendChild(row);
+  openModal(w);
+  setTimeout(()=>inp.focus(),50);
+}
+
+// ── מודל הצגת מפתח הצפנה ──
+function showKeyModal(hex,title){
+  const w=D("");
+  w.appendChild(mk("h3",{style:"font-size:15px;font-weight:700;margin-bottom:10px",txt:title}));
+  const inp=mk("input",{type:"text"});inp.value=hex;inp.readOnly=true;inp.style.direction="ltr";inp.style.fontSize="12px";
+  w.appendChild(inp);
+  w.appendChild(mk("p",{cls:"muted",style:"margin:10px 0",txt:"שמור את המפתח במקום בטוח, לא רק במחשב הזה. בלעדיו לא ניתן לפתוח את הצ'קים והקבלות במכשיר אחר, ואם המכשיר יאבד, גם הקבצים לא יהיו נגישים."}));
+  w.appendChild(Btn("blue","העתק",()=>{
+    try{navigator.clipboard.writeText(hex);}catch(e){}
+    inp.focus();inp.select();
+  }));
+  w.appendChild(Btn("gray","סגור",closeModal));
+  openModal(w);
+}
+
 // ── Asset Manager ──
 function renderAssets(){
   const isStor=S.assetType==="stor";
@@ -980,6 +1131,8 @@ function renderAssets(){
         });
         det.appendChild(mk("hr",{cls:"sep"}));
       }
+
+      det.appendChild(renderChecksSection(asset,lbl));
 
       const tenants=[...(asset.tenants||[])].sort((a,b)=>{
         if(a.status==="active")return -1;if(b.status==="active")return 1;
@@ -1406,6 +1559,33 @@ function render(){
     cardBackup.appendChild(backupBtns);
     cardBackup.appendChild(backupMsg);
     wrap.appendChild(cardBackup);
+
+    // ── מפתח הצפנה לצ'קים וקבלות ──
+    const cardKey=D("card");cardKey.style.marginTop="10px";
+    cardKey.appendChild(mk("p",{style:"font-weight:600;font-size:14px;margin-bottom:8px",txt:"🔐 מפתח הצפנה לצ'קים וקבלות"}));
+    const khex=getFileKeyHex();
+    cardKey.appendChild(mk("p",{cls:"muted",style:"margin-bottom:10px",txt:khex?"✅ מפתח קיים במכשיר הזה.":"⚠️ עדיין אין מפתח במכשיר הזה."}));
+    if(!khex){
+      cardKey.appendChild(Btn("green","צור מפתח חדש",()=>{
+        const hx=makeFileKeyHex();
+        localStorage.setItem(FK_LS,hx);
+        showKeyModal(hx,"מפתח הצפנה חדש. שמור אותו עכשיו");
+        set({},false);
+      }));
+    } else {
+      cardKey.appendChild(Btn("gray","הצג והעתק מפתח",()=>showKeyModal(khex,"מפתח הצפנה")));
+    }
+    cardKey.appendChild(mk("p",{cls:"muted",style:"margin:12px 0 6px",txt:"מחשב או טלפון חדש? הדבק כאן את המפתח השמור:"}));
+    const keyInp=mk("input",{type:"text",placeholder:"64 תווים"});keyInp.style.direction="ltr";
+    cardKey.appendChild(keyInp);
+    cardKey.appendChild(Btn("blue","שמור מפתח במכשיר",()=>{
+      const v=keyInp.value.trim().toLowerCase();
+      if(!/^[0-9a-f]{64}$/.test(v))return alert("מפתח לא תקין (צריך 64 תווים)");
+      localStorage.setItem(FK_LS,v);
+      alert("המפתח נשמר במכשיר");
+      set({},false);
+    }));
+    wrap.appendChild(cardKey);
 
     // ── התקנה למסך הבית ──
     const cardInstall=D("card");
